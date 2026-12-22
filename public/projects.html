@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Projects</title>
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--text:#1a1d23;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--late:#dc2626}
+  @media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--text:#e8eaee;--muted:#9aa1ad;--line:#262b35}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,sans-serif}
+  header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0}
+  h1{font-size:18px;margin:0 auto 0 0}
+  input,select,button{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--text)}
+  button{cursor:pointer}
+  #meta{color:var(--muted);font-size:12px;padding:8px 20px}
+  .wrap{padding:0 20px 40px;overflow-x:auto}
+  table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px}
+  th,td{text-align:left;padding:9px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+  th{color:var(--muted);font-weight:500;font-size:12px;cursor:pointer;user-select:none}
+  td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underline}
+  .pill{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--line)}
+  #err{margin:16px 20px;padding:12px;border:1px solid var(--late);color:var(--late);border-radius:8px;display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>Projects</h1>
+  <input id="q" type="search" placeholder="Search name, ID, ticket…"/>
+  <select id="pl"><option value="">All product lines</option></select>
+  <button id="refresh">Refresh from ClickUp</button>
+</header>
+<div id="meta">Loading…</div>
+<div id="err"></div>
+<div class="wrap"><table>
+  <thead><tr>
+    <th data-k="customId">ID</th><th data-k="name">Name</th><th data-k="status">Status</th>
+    <th data-k="pl">Product line</th><th data-k="ticket">Ticket #</th><th data-k="jira">Jira</th><th data-k="owner">Created by / assignee</th>
+  </tr></thead>
+  <tbody id="rows"></tbody>
+</table></div>
+
+<script>
+var ROWS=[], META=null, sortK='name', sortDir=1;
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function safeUrl(u){return /^https?:\/\//i.test(u||'')?u:'';}
+function list(v){return Array.isArray(v)?v.join(', '):(v||'');}
+
+function load(refresh){
+  document.getElementById('meta').textContent='Loading…';
+  fetch('/api/clickup/projects'+(refresh?'?refresh=1':''))
+    .then(function(r){return r.json().then(function(j){if(!r.ok) throw new Error(j.error||r.status); return j;});})
+    .then(function(d){
+      META=d; document.getElementById('err').style.display='none';
+      ROWS=d.tasks.map(function(t){return {
+        customId:t.customId||'', name:t.name, url:t.url, status:t.status,
+        pl:list(t.fields['Product Line']), ticket:t.fields['Ticket Number']||'', jira:t.fields['Link URL']||'',
+        owner:(t.assignees.map(function(a){return a.name;}).join(', '))
+      };});
+      var sel=document.getElementById('pl'), cur=sel.value, set={};
+      ROWS.forEach(function(r){if(r.pl) set[r.pl]=1;});
+      sel.innerHTML='<option value="">All product lines</option>'+Object.keys(set).sort().map(function(s){return '<option>'+esc(s)+'</option>';}).join('');
+      sel.value=cur; render();
+    })
+    .catch(function(e){var el=document.getElementById('err'); el.textContent='Could not load ClickUp data: '+e.message; el.style.display='block'; document.getElementById('meta').textContent='';});
+}
+
+function render(){
+  var q=document.getElementById('q').value.trim().toLowerCase(), pl=document.getElementById('pl').value;
+  var rows=ROWS.filter(function(r){
+    return (!pl||r.pl===pl) && (!q || [r.customId,r.name,r.ticket,r.jira].join(' ').toLowerCase().indexOf(q)>-1);
+  }).sort(function(a,b){return String(a[sortK]).localeCompare(String(b[sortK]),undefined,{numeric:true})*sortDir;});
+  document.getElementById('rows').innerHTML=rows.map(function(r){
+    var j=safeUrl(r.jira);
+    return '<tr><td>'+esc(r.customId)+'</td>'+
+      '<td><a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.name)+'</a></td>'+
+      '<td><span class="pill">'+esc(r.status)+'</span></td><td>'+esc(r.pl)+'</td><td>'+esc(r.ticket)+'</td>'+
+      '<td>'+(j?'<a href="'+esc(j)+'" target="_blank" rel="noopener">'+esc(j.split('/').pop())+' ↗</a>':'')+'</td>'+
+      '<td>'+esc(r.owner)+'</td></tr>';
+  }).join('') || '<tr><td colspan="7" style="color:var(--muted)">No matches.</td></tr>';
+  document.getElementById('meta').textContent=rows.length+' of '+ROWS.length+' projects · updated '+new Date(META.fetchedAt).toLocaleString()+(META.stale?' (stale — ClickUp refresh failed)':'');
+}
+
+document.getElementById('q').addEventListener('input',render);
+document.getElementById('pl').addEventListener('change',render);
+document.getElementById('refresh').addEventListener('click',function(){load(true);});
+Array.prototype.forEach.call(document.querySelectorAll('th[data-k]'),function(th){
+  th.addEventListener('click',function(){var k=th.getAttribute('data-k'); sortDir=(sortK===k)?-sortDir:1; sortK=k; render();});
+});
+load(false);
+</script>
+</body>
+</html>

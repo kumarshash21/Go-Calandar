@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Project Milestones</title>
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--text:#1a1d23;--muted:#6b7280;--line:#e5e7eb;
+        --done:#30a46c;--prog:#2563eb;--todo:#9ca3af;--late:#dc2626}
+  @media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--text:#e8eaee;--muted:#9aa1ad;--line:#262b35}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,sans-serif}
+  header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:2}
+  h1{font-size:18px;margin:0 auto 0 0}
+  input,select,button{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--text)}
+  button{cursor:pointer}
+  #meta{color:var(--muted);font-size:12px;padding:8px 20px}
+  main{padding:0 20px 40px;display:grid;gap:12px}
+  .proj{background:var(--card);border:1px solid var(--line);border-radius:10px}
+  .proj>summary{list-style:none;cursor:pointer;padding:12px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .proj>summary::-webkit-details-marker{display:none}
+  .pname{font-weight:600}
+  .pname a{color:inherit;text-decoration:none}.pname a:hover{text-decoration:underline}
+  .count{margin-left:auto;color:var(--muted);font-size:12px}
+  .bar{width:120px;height:6px;background:var(--line);border-radius:3px;overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--done)}
+  .pill{font-size:11px;padding:2px 8px;border-radius:999px;color:#fff;white-space:nowrap}
+  .s-completed{background:var(--done)}.s-in-progress{background:var(--prog)}
+  .s-yet-to-start{background:var(--todo)}.s-delayed{background:var(--late)}
+  table{width:100%;border-collapse:collapse;border-top:1px solid var(--line)}
+  th,td{text-align:left;padding:7px 14px;border-bottom:1px solid var(--line);font-size:13px}
+  th{color:var(--muted);font-weight:500;font-size:12px}
+  tr:last-child td{border-bottom:0}
+  td a{color:var(--prog);text-decoration:none}
+  .late{color:var(--late);font-weight:600}
+  #sites{margin:0 20px 12px;background:var(--card);border:1px solid var(--line);border-radius:10px}
+  .sitesHead{display:flex;gap:8px;align-items:center;padding:10px 14px}.sitesHead b{margin-right:auto}
+  .site{color:var(--muted);font-size:12px}
+  #err{margin:16px 20px;padding:12px;border:1px solid var(--late);color:var(--late);border-radius:8px;display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>Project Milestones</h1>
+  <input id="q" type="search" placeholder="Search project or milestone…"/>
+  <select id="st"><option value="">All statuses</option></select>
+  <button id="sitesBtn">Sites</button>
+  <button id="refresh">Refresh from ClickUp</button>
+</header>
+<div id="meta">Loading…</div>
+<div id="err"></div>
+<section id="sites" hidden>
+  <div class="sitesHead"><b id="sitesCount"></b>
+    <button id="copySites">Copy</button><button id="csvSites">Download CSV</button></div>
+  <table><thead><tr><th>Site</th><th>Project</th><th>Type</th><th>Status</th></tr></thead><tbody id="sitesBody"></tbody></table>
+</section>
+<main id="list"></main>
+
+<script>
+var DATA = null;
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function fmt(ms){return ms ? new Date(ms).toLocaleDateString(undefined,{day:'2-digit',month:'short',year:'numeric'}) : '—';}
+function pill(s){return '<span class="pill s-'+esc(s.replace(/\s+/g,'-'))+'">'+esc(s||'—')+'</span>';}
+
+function load(refresh){
+  document.getElementById('meta').textContent = 'Loading…';
+  fetch('/api/clickup/milestones'+(refresh?'?refresh=1':''))
+    .then(function(r){return r.json().then(function(j){if(!r.ok) throw new Error(j.error||r.status); return j;});})
+    .then(function(d){DATA=d; document.getElementById('err').style.display='none'; fillStatuses(); render(); if(!document.getElementById('sites').hidden) renderSites();})
+    .catch(function(e){var el=document.getElementById('err'); el.textContent='Could not load ClickUp data: '+e.message; el.style.display='block'; document.getElementById('meta').textContent='';});
+}
+
+function fillStatuses(){
+  var sel=document.getElementById('st'), cur=sel.value, set={};
+  DATA.projects.concat([{milestones:DATA.orphans}]).forEach(function(p){p.milestones.forEach(function(m){set[m.status]=1;});});
+  sel.innerHTML='<option value="">All statuses</option>'+Object.keys(set).sort().map(function(s){return '<option>'+esc(s)+'</option>';}).join('');
+  sel.value=cur;
+}
+
+function row(m){
+  var late = m.dueDate && !m.doneDate && m.statusType!=='done' && m.statusType!=='closed' && m.dueDate < Date.now();
+  return '<tr><td><a href="'+esc(m.url)+'" target="_blank" rel="noopener">'+esc(m.name)+'</a></td>'+
+    '<td>'+pill(m.status)+'</td>'+
+    '<td>'+fmt(m.startDate)+'</td>'+
+    '<td class="'+(late?'late':'')+'">'+fmt(m.dueDate)+(late?' (overdue)':'')+'</td>'+
+    '<td>'+fmt(m.doneDate)+'</td>'+
+    '<td>'+esc(m.assignees.map(function(a){return a.name.replace(/\s*\(.*\)/,'');}).join(', '))+'</td></tr>';
+}
+
+function render(){
+  var q=document.getElementById('q').value.trim().toLowerCase(), st=document.getElementById('st').value;
+  var groups=DATA.projects.slice();
+  if(DATA.orphans.length) groups.push({id:'_o',name:'Unassigned milestones',url:'',status:'',milestones:DATA.orphans});
+  var html='', shown=0;
+  groups.forEach(function(p){
+    var pm = !q || p.name.toLowerCase().indexOf(q)>-1;
+    var ms = p.milestones.filter(function(m){return (!st||m.status===st) && (pm || m.name.toLowerCase().indexOf(q)>-1);});
+    if(!ms.length && (st || !pm)) return;
+    shown++;
+    var done=p.milestones.filter(function(m){return m.statusType==='done'||m.statusType==='closed';}).length;
+    var pct=p.milestones.length?Math.round(done/p.milestones.length*100):0;
+    html+='<details class="proj"'+((q||st)?' open':'')+'><summary>'+
+      '<span class="pname">'+(p.url?'<a href="'+esc(p.url)+'" target="_blank" rel="noopener">'+esc(p.name)+'</a>':esc(p.name))+'</span>'+
+      (p.site?'<span class="site">'+esc(p.site)+'</span>':'')+
+      (p.status?pill(p.status):'')+
+      '<span class="bar" title="'+pct+'% milestones done"><i style="width:'+pct+'%"></i></span>'+
+      '<span class="count">'+done+'/'+p.milestones.length+' milestones</span></summary>'+
+      (ms.length?'<table><thead><tr><th>Milestone</th><th>Status</th><th>Start</th><th>Due</th><th>Done</th><th>Assignee</th></tr></thead><tbody>'+ms.map(row).join('')+'</tbody></table>':'')+
+      '</details>';
+  });
+  document.getElementById('list').innerHTML = html || '<p style="color:var(--muted)">No matches.</p>';
+  document.getElementById('meta').textContent = shown+' projects · '+DATA.taskCount+' tasks · updated '+new Date(DATA.fetchedAt).toLocaleString()+(DATA.stale?' (stale — ClickUp refresh failed)':'');
+}
+
+function siteRows(){
+  return DATA.projects.filter(function(p){return p.site;}).slice()
+    .sort(function(a,b){return a.site.localeCompare(b.site);});
+}
+function renderSites(){
+  var rows=siteRows();
+  document.getElementById('sitesCount').textContent=DATA.sites.length+' sites';
+  document.getElementById('sitesBody').innerHTML=rows.map(function(p){
+    return '<tr><td>'+esc(p.site)+'</td><td>'+esc(p.projectCode||'')+'</td><td>'+esc(p.projectType||'')+'</td><td>'+pill(p.status)+'</td></tr>';
+  }).join('');
+}
+document.getElementById('sitesBtn').addEventListener('click',function(){
+  var el=document.getElementById('sites'); el.hidden=!el.hidden; if(!el.hidden&&DATA) renderSites();
+});
+document.getElementById('copySites').addEventListener('click',function(){
+  navigator.clipboard.writeText(DATA.sites.join('\n')).then(function(){
+    var b=document.getElementById('copySites'); b.textContent='Copied'; setTimeout(function(){b.textContent='Copy';},1500);
+  });
+});
+document.getElementById('csvSites').addEventListener('click',function(){
+  var q=function(v){return '"'+String(v==null?'':v).replace(/"/g,'""')+'"';};
+  var csv=['Site,Project Code,Type,Status,Project Title'].concat(siteRows().map(function(p){
+    return [p.site,p.projectCode,p.projectType,p.status,p.name].map(q).join(',');
+  })).join('\n');
+  var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download='sites.csv'; a.click(); URL.revokeObjectURL(a.href);
+});
+document.getElementById('q').addEventListener('input',function(){if(DATA)render();});
+document.getElementById('st').addEventListener('change',function(){if(DATA)render();});
+document.getElementById('refresh').addEventListener('click',function(){load(true);});
+load(false);
+</script>
+</body>
+</html>

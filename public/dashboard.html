@@ -322,6 +322,11 @@ tr.war-room .ver-input{background:#FEF3C7 !important}
 .overlay.cr-view #statusBtnRow,.overlay.cr-view .entry-add-row,.overlay.cr-view #fExactDate,.overlay.cr-view .modal-acts .btn:not(.cr-keep){display:none !important}
 .cr-link{color:var(--accent);text-decoration:underline}
 .chip.sf-cr{cursor:default;box-shadow:inset 3px 0 0 #2563EB}
+.chip.cu-gl{box-shadow:inset 3px 0 0 #7C3AED;text-decoration:none}
+.chip.cu-gl.gl-late{border-color:#F87171}
+.gl-npd{position:absolute;bottom:-6px;right:-6px;font-size:8px;font-weight:700;background:#2563EB;color:#fff;border-radius:6px;padding:1px 4px;box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.gl-val{font-size:13px;word-break:break-word}
+.gl-grid{display:grid;grid-template-columns:1fr 1fr;column-gap:16px}
 .cr-chip{display:inline-flex;align-items:center;gap:2px;border-radius:3px;font-size:9px;font-weight:700;padding:2px 5px;font-family:var(--mono);white-space:nowrap;margin-top:2px}
 .wr-overlay{display:none;position:fixed;inset:0;background:rgba(10,10,10,.45);z-index:400;align-items:center;justify-content:center}
 .wr-overlay.open{display:flex}
@@ -717,6 +722,18 @@ text-align:center;padding:6px 0 4px;line-height:1;
   <span id="userDisplay" style="color:var(--accent);font-weight:500"></span>
 </div>
 
+<div class="overlay" id="glOverlay" onclick="if(event.target===this)closeGoLiveView()">
+  <div class="modal">
+    <div class="modal-head" style="background:#ECFDF5;border-radius:14px 14px 0 0">
+      <div>
+        <div class="modal-title" id="glTitle">Go-Live</div>
+        <div class="modal-sub" id="glSub"></div>
+      </div>
+      <button class="modal-close" onclick="closeGoLiveView()">✕</button>
+    </div>
+    <div class="modal-body" id="glBody"></div>
+  </div>
+</div>
 <div class="overlay" id="overlay" onclick="if(event.target===this)closeModal()">
   <div class="modal">
     <div class="modal-head">
@@ -959,7 +976,7 @@ return String(s)
 .replace(/&/g,'&amp;').replace(/</g,'&lt;')
 .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
-var state = { currentTab: 'rtp', rtpRows: null, rmsRows: null, activeType: null, activeMonth: null, sortCol: null, sortDir: 'asc', verFilter: [], pocFilter: [], redZones: {}, warRooms: {}, warRoomPeriods: {}, siteUrls: {}, userEmail: '', rzFilter: false, wrFilter: false, activeCategory: '', crDeployments: [] };
+var state = { currentTab: 'rtp', rtpRows: null, rmsRows: null, activeType: null, activeMonth: null, sortCol: null, sortDir: 'asc', verFilter: [], pocFilter: [], redZones: {}, warRooms: {}, warRoomPeriods: {}, siteUrls: {}, userEmail: '', rzFilter: false, wrFilter: false, activeCategory: '', crDeployments: [], goLives: [] };
 var editCtx = {};
 var _loadAttempt = 0;
 function loadTab(tab) {
@@ -1154,6 +1171,109 @@ _updateStaleBadge();
 .withFailureHandler(function() {})
 .getCRDeployments();
 }
+// ── ClickUp Go-Live milestones (due date) shown as boxes on the calendar ──
+function loadGoLivesForCalendar() {
+fetch('/api/clickup/golives', { credentials: 'include' })
+.then(function(r) { return r.ok ? r.json() : null; })
+.then(function(d) { if (!d || !d.goLives) return; state.goLives = d.goLives; _glSiteCache = {}; applyFilters(); })
+.catch(function() {});
+}
+var _glSiteCache = {};
+var GL_STOP = ['imp','the','and','of','co','inc','ltd','usa','canada','rtp','rms','ril','ttp','relay','wes','phase','migration','expansion','readiness','peak','flow','innovation','lab','logistics','ii','i'];
+function _glTok(s) {
+  return String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ').trim().split(' ')
+    .filter(function(t) { return t.length >= 3 && GL_STOP.indexOf(t) === -1 && !/^\d+$/.test(t); });
+}
+function _glTokHit(a, b) { return a === b || (a.length >= 4 && b.indexOf(a) !== -1) || (b.length >= 4 && a.indexOf(b) !== -1); }
+// Calendar row a ClickUp site refers to: the row sharing the most distinctive words (2+, or the only one),
+// and only if no other row ties. Unclear cases get their own ClickUp row instead of a guess.
+function _glRowFor(glSite, rows) {
+  var need = _glTok(glSite);
+  if (!need.length) return null;
+  var best = 0, hits = [];
+  rows.forEach(function(r) {
+    var have = _glTok(r.site);
+    var sc = need.filter(function(t) { return have.some(function(h) { return _glTokHit(t, h); }); }).length;
+    if (sc > best) { best = sc; hits = [r]; } else if (sc === best && sc) hits.push(r);
+  });
+  var enough = best >= 2 || (need.length === 1 && best === 1);
+  return enough && hits.length === 1 ? hits[0] : null;
+}
+// Calendar site (lower-cased) for each Go-Live on this tab; ClickUp-only sites keep their own name.
+function goLiveSiteKey(g, rows) {
+var ck = state.currentTab + '::' + g.site;
+if (!(ck in _glSiteCache)) { var r = _glRowFor(g.site, rows); _glSiteCache[ck] = (r ? r.site : g.site).toLowerCase().trim(); }
+return _glSiteCache[ck];
+}
+// ClickUp sites with no calendar row get a read-only row, like Salesforce-only sites.
+function withGoLiveRows(rows, tab) {
+var have = {}, extra = [];
+rows.forEach(function(r) { have[String(r.site).toLowerCase().trim()] = true; });
+(state.goLives || []).forEach(function(g) {
+if (g.tabs.indexOf(tab) === -1) return;
+var k = goLiveSiteKey(g, rows);
+if (have[k]) return;
+have[k] = true;
+extra.push({ site: g.site, pl: '', ver: '', cspoc: '', cells: {}, sf: true, cu: true });
+});
+extra.sort(function(a, b) { return a.site.localeCompare(b.site); });
+return rows.concat(extra);
+}
+var _glRowsForTab = [];
+function getAbsWkNum(wk) { var str = String(wk || ''); var n = parseInt(str.replace(/\(2027\)/, '').replace(/[^0-9]/g, ''), 10) || 0; return str.indexOf('(2027)') !== -1 ? n + 52 : n; }
+function goLivesForCell(site, week) {
+if (!state.goLives || !state.goLives.length) return [];
+var k = String(site).toLowerCase().trim();
+return state.goLives.filter(function(g) {
+return g.tabs.indexOf(state.currentTab) !== -1 && goLiveSiteKey(g, _glRowsForTab) === k && dateToWeek(crLocalDate(g.dueDate)) === week;
+});
+}
+// Same look as a calendar "Go-Live" entry (green, 🚀), with a purple edge marking it as live from ClickUp.
+// Same look as a calendar "Go-Live" entry (green, 🚀), with a purple edge marking it as live from ClickUp.
+function _glDone(g) { return g.statusType === 'done' || g.statusType === 'closed' || g.status === 'completed'; }
+function _goLiveChipHtml(list, dimmed) {
+return list.map(function(g) {
+var due = new Date(g.dueDate);
+var done = _glDone(g);
+var late = !done && due.getTime() < Date.now();
+var label = 'Go-Live' + (g.phase ? ' ' + g.phase : '');
+var short = label.length > 20 ? label.substring(0, 18) + '…' : label;
+var day = due.toLocaleDateString('en-GB', { day:'2-digit', month:'short' });
+var tip = (g.projectCode ? g.projectCode + ' · ' : '') + g.site + '\n' + g.milestone + '\nDue: ' + fmtDate(due) + (g.npd ? '\nNPD: ' + g.npd.key : '') + '\nClick for details';
+return '<div class="chip golive cu-gl' + (done ? ' done' : '') + (late ? ' gl-late' : '') + (dimmed || '') + '" data-gl="' + state.goLives.indexOf(g) + '" onclick="event.stopPropagation();openGoLiveView(' + state.goLives.indexOf(g) + ')" title="' + esc(tip) + '">' + esc(short) + '<br><span style="font-size:9px;opacity:.75">' + esc(day) + '</span>' + (g.npd ? '<span class="gl-npd">NPD</span>' : '') + '</div>';
+}).join('');
+}
+// Read-only details popup for a ClickUp Go-Live box.
+function openGoLiveView(i) {
+var g = state.goLives[i];
+if (!g) return;
+var due = new Date(g.dueDate), done = _glDone(g), late = !done && due.getTime() < Date.now();
+var wk = dateToWeek(crLocalDate(g.dueDate)) || '—';
+var row = _glRowFor(g.site, _glRowsForTab);
+var link = function(url, text) { return url ? '<a class="cr-link" href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(text) + ' ↗</a>' : esc(text); };
+var st = done ? 'background:#D1FAE5;color:#065F46' : late ? 'background:#FEE2E2;color:#991B1B' : 'background:#DCFCE7;color:#14532D';
+var f = function(label, html) { return '<div class="form-row"><label>' + label + '</label><div class="gl-val">' + html + '</div></div>'; };
+document.getElementById('glTitle').textContent = '🚀 ' + (g.phase ? 'Go-Live — ' + g.phase : 'Go-Live');
+document.getElementById('glSub').textContent = (row ? row.site : g.site) + ' — ' + wk;
+document.getElementById('glBody').innerHTML =
+f('NPD Ticket', g.npd ? link(g.npd.url, g.npd.key) : '<span style="color:var(--muted)">No NPD ticket in ClickUp</span>') +
+f('Project', link(g.projectUrl, g.projectName)) +
+f('Milestone', link(g.url, g.milestone)) +
+'<div class="gl-grid">' +
+f('Due Date', '<strong>' + fmtDate(due) + '</strong>' + (late ? ' <span style="color:#B91C1C;font-weight:700">(overdue)</span>' : '')) +
+f('Week', esc(wk)) +
+f('Status', '<span style="' + st + ';font-size:12px;font-weight:700;padding:3px 10px;border-radius:4px">' + esc(g.status || '—') + '</span>') +
+f('Completed', g.doneDate ? fmtDate(new Date(g.doneDate)) : '—') +
+f('Product Line', esc(g.productLine || '—')) +
+f('Go-Live Health', esc(g.health || '—')) +
+'</div>' +
+f('Assignee', esc((g.assignees || []).join(', ') || '—')) +
+'<div style="font-size:11px;color:var(--muted)">Live from ClickUp — change it there.</div>';
+document.getElementById('glOverlay').classList.add('open');
+}
+function closeGoLiveView() { document.getElementById('glOverlay').classList.remove('open'); }
+document.addEventListener('keydown', function(e) { if (e.key === 'Escape') { var o = document.getElementById('glOverlay'); if (o && o.classList.contains('open')) closeGoLiveView(); } });
 function crLocalDate(iso) {
 var d = new Date(iso);
 if (isNaN(d)) return null;
@@ -2262,6 +2382,26 @@ rows.forEach(function(r) { rowByKey[String(r.site).toLowerCase().trim()] = r; })
     isPast: wkAbs < currentWeekAbs, isCurrent: wkAbs === currentWeekAbs
   });
 });
+// ClickUp Go-Live milestones (due date) on this tab.
+if (type === 'golive') {
+(state.goLives || []).forEach(function(g) {
+  if (g.tabs.indexOf(state.currentTab) === -1) return;
+  var wk = dateToWeek(crLocalDate(g.dueDate));
+  if (!wk) return;
+  var row = _glRowFor(g.site, _glRowsForTab);
+  var done = g.statusType === 'done' || g.statusType === 'closed' || g.status === 'completed';
+  var wkAbs = getAbsWk(wk), rng = weekToDateRange(wk);
+  totalCount++;
+  if (done) doneCount++; else { activeCount++; if (wkAbs > currentWeekAbs) upcomingCount++; }
+  allEntries.push({
+    site: row ? row.site : g.site, week: wk, weekNum: wkAbs,
+    text: 'Go-Live' + (g.phase ? ' ' + g.phase : '') + ' (ClickUp)',
+    status: done ? 'done' : 'active', note: '', date: '',
+    dateStr: 'Due ' + fmtDate(new Date(g.dueDate)) + ' · ' + (g.projectCode || '') + ' ' + g.site,
+    isPast: wkAbs < currentWeekAbs, isCurrent: wkAbs === currentWeekAbs
+  });
+});
+}
 allEntries.sort(function(a, b) {
 if (a.isPast !== b.isPast) return a.isPast ? 1 : -1;
 return a.weekNum - b.weekNum;
@@ -2342,26 +2482,41 @@ return e.site.toLowerCase().indexOf(q) !== -1 || e.text.toLowerCase().indexOf(q)
 : _typePopupAllRows;
 renderTypePopupRows(filtered, null);
 }
+// Jump to one site's cell in one week: a single scroll on the table (two smooth scrolls at once cancel each other).
 function scrollToSiteWeek(site, week) {
-var rows2 = document.querySelectorAll('tbody tr');
-for (var i = 0; i < rows2.length; i++) {
-var siteTd = rows2[i].querySelector('td.site-name');
-if (siteTd && siteTd.textContent.trim().indexOf(site) !== -1) {
-rows2[i].scrollIntoView({ behavior: 'smooth', block: 'center' });
-rows2[i].style.outline = '2px solid var(--accent)';
-setTimeout(function(r){ r.style.outline=''; }, 1800, rows2[i]);
-break;
-}
-}
-var wkHdrs = document.querySelectorAll('.wk-hdr');
-for (var j = 0; j < wkHdrs.length; j++) {
-if (wkHdrs[j].textContent.trim() === week) {
 var wrap = document.getElementById('tableWrap');
-var stickyW = 190 + 95 + 115;
-if (wrap) wrap.scrollTo({ left: Math.max(0, wkHdrs[j].offsetLeft - stickyW - 40), behavior: 'smooth' });
-break;
+if (!wrap) return;
+var want = String(site || '').toLowerCase().trim();
+var tr = null;
+var tds = wrap.querySelectorAll('td.site-name[data-sitekey]');
+for (var i = 0; i < tds.length; i++) {
+var reg = _cellReg[tds[i].getAttribute('data-sitekey')];
+if (reg && String(reg.site).toLowerCase().trim() === want) { tr = tds[i].parentNode; break; }
 }
+var col = ALL_WEEKS.indexOf(week);
+var cell = (tr && col >= 0) ? tr.querySelectorAll('td[data-cellkey]')[col] : null;
+var hdr = null;
+if (!cell) wrap.querySelectorAll('.wk-hdr').forEach(function(h) { if (!hdr && h.textContent.trim() === week) hdr = h; });
+var target = cell || hdr;
+var wr = wrap.getBoundingClientRect();
+var top = wrap.scrollTop, left = wrap.scrollLeft;
+if (tr) {
+var rr = tr.getBoundingClientRect();
+top = wrap.scrollTop + (rr.top - wr.top) - (wrap.clientHeight - rr.height) / 2;
 }
+if (target) {
+var fixed = (tr || wrap).querySelector('td.sc3, th.sc3, .fixed.sc3');
+var stickyRight = fixed ? fixed.getBoundingClientRect().right - wr.left : 400;
+var tr2 = target.getBoundingClientRect();
+var free = wrap.clientWidth - stickyRight;
+left = wrap.scrollLeft + (tr2.left - wr.left) - stickyRight - Math.max(0, (free - tr2.width) / 2);
+}
+wrap.scrollTo({ top: Math.max(0, top), left: Math.max(0, left), behavior: 'smooth' });
+if (!tr) { wrap.scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
+var mark = cell || tr;
+mark.style.outline = '2px solid var(--accent)';
+mark.style.outlineOffset = '-2px';
+setTimeout(function() { mark.style.outline = ''; mark.style.outlineOffset = ''; }, 2500);
 }
 function outsideTypePopupClick(e) {
 var popup = document.getElementById('typePopup');
@@ -2392,7 +2547,8 @@ var month = (document.getElementById('monthFilter').value || '');
 state.activeCategory = (document.getElementById('categoryFilter').value || '');
 var data  = state.currentTab === 'rtp' ? state.rtpRows : state.rmsRows;
 if (!data) return;
-var filtered = withSfRows(data, state.currentTab).filter(function(r) { return !isHiddenSite(r.site); });
+_glRowsForTab = withSfRows(data, state.currentTab);
+var filtered = withGoLiveRows(_glRowsForTab, state.currentTab).filter(function(r) { return !isHiddenSite(r.site); });
 var currentWeekNum = parseInt(CURRENT_WEEK.split(' ')[1]) || 13;
 var totalChanges = 0;
 if (q) {
@@ -2437,6 +2593,18 @@ var wn = parseInt(String(wk || '').split(' ')[1]);
 if (!wk) return;
 hasFutureMatch = true;
 if (wn > currentWeekNum) totalChanges++;
+});
+}
+// ClickUp Go-Live milestones count as Go-Live entries for this row.
+if (!hasFutureMatch && type === 'golive') {
+var glKey = r.site.toLowerCase().trim();
+(state.goLives || []).forEach(function(g) {
+if (g.tabs.indexOf(state.currentTab) === -1 || goLiveSiteKey(g, _glRowsForTab) !== glKey) return;
+var wk = dateToWeek(crLocalDate(g.dueDate));
+if (!wk) return;
+hasFutureMatch = true;
+var done = g.statusType === 'done' || g.statusType === 'closed' || g.status === 'completed';
+if (!done && getAbsWkNum(wk) > getAbsWkNum(CURRENT_WEEK)) totalChanges++;
 });
 }
 return hasFutureMatch;
@@ -2607,7 +2775,7 @@ var urlBtnCls = 'site-link-btn' + (hasUrls ? ' has-urls' : '');
 var urlBtnTitle = hasUrls ? 'Site links' : 'Add site links';
 h += '<td class="fixed sc1 site-name" data-sitekey="' + siteKey + '">' +
 esc(row.site) + rzBadge + wrBadge +
-(row.sf ? '<div class="pl-subtitle" title="This site exists only in Salesforce — not in the calendar">☁ Salesforce</div>' : (row.pl ? '<div class="pl-subtitle">'+esc(row.pl)+'</div>' : '')) +
+(row.cu ? '<div class="pl-subtitle" title="This site exists only in ClickUp — shown for its Go-Live dates">🎯 ClickUp</div>' : row.sf ? '<div class="pl-subtitle" title="This site exists only in Salesforce — not in the calendar">☁ Salesforce</div>' : (row.pl ? '<div class="pl-subtitle">'+esc(row.pl)+'</div>' : '')) +
 ('<button class="' + urlBtnCls + '" data-urlsite="' + esc(row.site) + '" data-urlpl="' + esc(row.pl||'') + '" title="' + urlBtnTitle + '">🔗</button>') +
 '</td>';
 h += '<td class="fixed sc2 cspoc-cell"><input class="cspoc-input" data-site="' + esc(row.site) + '" data-tab="' + state.currentTab + '" value="' + esc(row.cspoc || '') + '" placeholder="—" onblur="saveCSPOC(this)" onkeydown="if(event.key===\'Enter\'){this.blur()}"/></td>';
@@ -2621,7 +2789,7 @@ if (entries2.length > 1) return classifyCell(parseStatus(entries2[0]).text || en
 return classifyCell(val);
 })();
 var sepCls  = isMonthEnd(ci) ? ' month-sep' : '';
-var emptyCls = val ? '' : ' empty-cell';
+var emptyCls = (val || goLivesForCell(row.site, cellWk).length) ? '' : ' empty-cell';
 var isCurCol = (cellWk === CURRENT_WEEK);
 var monthDimCls = '';
 var monthActCls = '';
@@ -2717,6 +2885,11 @@ return ps.text || e.trim();
 var cancelLabel = cancelledEntries.length === 1 ? '✕' : ('✕×' + cancelledEntries.length);
 h += '<div class="cancelled-badge" title="Cancelled: ' + esc(cancelTips) + '">' + cancelLabel + '</div>';
 }
+}
+var glMatches = goLivesForCell(row.site, cellWk);
+if (glMatches.length) {
+var glDim = ((state.activeType && state.activeType !== 'golive') || state.activeCategory || ((state.rzFilter || state.wrFilter) && isRowDimmed(row.site))) ? ' chip-dim' : '';
+h += '<div class="cell-stack">' + _goLiveChipHtml(glMatches, glDim) + '</div>';
 }
 if (wrCellShow && val) {
 var wrDimmedV = (state.activeType || state.rzFilter || isRowDimmed(row.site)) ? ' chip-dim' : '';
@@ -5247,11 +5420,13 @@ var ud = document.getElementById('userDisplay');
 if (ud && email) ud.textContent = '👤 ' + email.split('@')[0];
 loadTab('rtp');
 loadCRDeploymentsForCalendar();
+loadGoLivesForCalendar();
 })
 .withFailureHandler(function() {
 state.userEmail = '';
 loadTab('rtp');
 loadCRDeploymentsForCalendar();
+loadGoLivesForCalendar();
 })
 .getCurrentUserEmail();
 }

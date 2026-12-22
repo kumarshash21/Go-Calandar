@@ -685,6 +685,14 @@ app.post('/api/unlock', (req, res) => {
   res.json({ token: signEditToken(Date.now() + EDIT_TOKEN_TTL) });
 });
 
+// ── ClickUp (milestones) ──────────────────────────────────────
+app.use('/api/clickup', require('./clickup'));
+app.get('/milestones', (req,res)=>
+  res.sendFile(path.join(__dirname,'../public/milestones.html')));
+
+app.get('/projects', (req,res)=>
+  res.sendFile(path.join(__dirname,'../public/projects.html')));
+
 // ── Serve dashboard ───────────────────────────────────────────
 app.get('/', (req,res)=>
   res.sendFile(path.join(__dirname,'../public/dashboard.html')));
