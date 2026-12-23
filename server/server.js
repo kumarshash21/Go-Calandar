@@ -747,13 +747,24 @@ app.post('/api/run', async (req,res) => {
 });
 
 // ── Start ─────────────────────────────────────────────────────
-app.listen(PORT, () => {
+// If SSL_PFX_PATH is set (on the VM), serve HTTPS using the PFX certificate;
+// otherwise (local dev) fall back to plain HTTP.
+const onListen = (scheme) => () => {
   console.log(`
 ╔══════════════════════════════════════════╗
 ║  GO Events Calendar — VM Edition         ║
-║  http://localhost:${PORT}                    ║
+║  ${scheme}://localhost:${PORT}                   ║
 ╚══════════════════════════════════════════╝
   `);
   if (!process.env.DATABASE_URL)
     console.warn('⚠  DATABASE_URL not set in .env — please configure before using');
-});
+};
+
+if (process.env.SSL_PFX_PATH) {
+  require('https').createServer({
+    pfx:        require('fs').readFileSync(process.env.SSL_PFX_PATH),
+    passphrase: process.env.SSL_PFX_PASSPHRASE,
+  }, app).listen(PORT, onListen('https'));
+} else {
+  app.listen(PORT, onListen('http'));
+}
