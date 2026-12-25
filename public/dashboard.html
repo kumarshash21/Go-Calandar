@@ -1175,7 +1175,12 @@ _updateStaleBadge();
 function loadGoLivesForCalendar() {
 fetch('/api/clickup/golives', { credentials: 'include' })
 .then(function(r) { return r.ok ? r.json() : null; })
-.then(function(d) { if (!d || !d.goLives) return; state.goLives = d.goLives; _glSiteCache = {}; applyFilters(); })
+.then(function(d) {
+if (!d || !d.goLives) return;
+state.goLives = d.goLives; state.goLivesLoaded = true; _glSiteCache = {}; applyFilters();
+var so = document.getElementById('summaryOverlay');
+if (so && so.classList.contains('open') && _sumData.length) computeSummary();
+})
 .catch(function() {});
 }
 var _glSiteCache = {};
@@ -1221,6 +1226,34 @@ extra.sort(function(a, b) { return a.site.localeCompare(b.site); });
 return rows.concat(extra);
 }
 var _glRowsForTab = [];
+// Load ClickUp Go-Lives once (used by views that can open before the calendar fetch finishes).
+function ensureGoLivesLoaded(cb) {
+if (state.goLivesLoaded) { cb(); return; }
+fetch('/api/clickup/golives', { credentials: 'include' })
+.then(function(r) { return r.ok ? r.json() : null; })
+.then(function(d) { if (d && d.goLives) { state.goLives = d.goLives; _glSiteCache = {}; } state.goLivesLoaded = true; cb(); })
+.catch(function() { cb(); });
+}
+// ClickUp Go-Lives for one tab as plain entries, site resolved to the matching calendar row (same rule as the calendar).
+function clickupGoLiveEntries(tab) {
+var rows = (tab === 'rtp' ? state.rtpRows : state.rmsRows) || [];
+var out = [];
+(state.goLives || []).forEach(function(g) {
+if (!g.tabs || g.tabs.indexOf(tab) === -1 || !g.dueDate) return;
+var wk = dateToWeek(crLocalDate(g.dueDate));
+if (!wk) return;
+var row = _glRowFor(g.site, rows);
+var site = row ? row.site : g.site;
+if (isHiddenSite(site)) return;
+out.push({
+  site: site, tab: tab, pl: row ? (row.pl || '') : '', ver: row ? (row.ver || '') : '', cspoc: row ? (row.cspoc || '') : '',
+  week: wk, type: 'golive', status: _glDone(g) ? 'done' : 'active',
+  text: 'Go-Live' + (g.phase ? ' ' + g.phase : ''),
+  date: crLocalDate(g.doneDate || g.dueDate), npd: g.npd ? g.npd.key : '', g: g
+});
+});
+return out;
+}
 function getAbsWkNum(wk) { var str = String(wk || ''); var n = parseInt(str.replace(/\(2027\)/, '').replace(/[^0-9]/g, ''), 10) || 0; return str.indexOf('(2027)') !== -1 ? n + 52 : n; }
 function goLivesForCell(site, week) {
 if (!state.goLives || !state.goLives.length) return [];
@@ -3440,6 +3473,12 @@ typeCounts[t]++;
 if (!siteAdded) { siteList.push({ site: r.site, type: t, text: ps.text }); siteAdded = true; }
 });
 });
+clickupGoLiveEntries(state.currentTab).forEach(function(e) {
+if (e.week !== week || e.status !== 'active') return;
+if (q && e.site.toLowerCase().indexOf(q) === -1) return;
+typeCounts.golive = (typeCounts.golive || 0) + 1;
+if (!siteList.some(function(s) { return s.site === e.site; })) siteList.push({ site: e.site, type: 'golive', text: e.text });
+});
 var total = Object.values(typeCounts).reduce(function(a,b){ return a+b; }, 0);
 var rng   = weekToDateRange(week);
 var rangeStr = fmtDate(rng.mon) + ' – ' + fmtDate(rng.sun);
@@ -3860,11 +3899,11 @@ tryFinish();
 }
 }
 function _finishSummary() {
-ensureCRsLoaded(function() {
+ensureCRsLoaded(function() { ensureGoLivesLoaded(function() {
 computeSummary();
 document.getElementById('sumUpdatedAt').textContent =
 'as of ' + new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});
-});
+}); });
 }
 function closeSummary() {
 document.getElementById('summaryOverlay').classList.remove('open');
@@ -3944,6 +3983,24 @@ if (st === 'done-issues') site.doneIssues++;
 site.types[type] = (site.types[type] || 0) + 1;
 if (_st === 'done')   site.typeDone[type]   = (site.typeDone[type]   || 0) + 1;
 if (_st === 'active') site.typeActive[type] = (site.typeActive[type] || 0) + 1;
+});
+});
+// ClickUp Go-Live milestones count as Go-Live entries, same as the calendar boxes.
+['rtp', 'rms'].forEach(function(tab) {
+clickupGoLiveEntries(tab).forEach(function(e) {
+var k = tab + '||' + String(e.site).toLowerCase().trim();
+var site = sfIndex[k];
+if (!site) {
+site = sfIndex[k] = { site: e.site, tab: tab, ver: e.ver, pl: e.pl,
+ total:0, done:0, doneIssues:0, active:0, delayed:0, cancelled:0, failed:0,
+ types: {}, typeDone: {}, typeActive: {} };
+_sumData.push(site);
+}
+site.total++;
+site[e.status] = (site[e.status] || 0) + 1;
+site.types.golive = (site.types.golive || 0) + 1;
+if (e.status === 'done') site.typeDone.golive = (site.typeDone.golive || 0) + 1;
+else site.typeActive.golive = (site.typeActive.golive || 0) + 1;
 });
 });
 _sumData.forEach(function(site) {
@@ -4604,6 +4661,17 @@ entries.forEach(function(entry) {
 });
 });
 });
+// ClickUp Go-Live milestones due this week.
+['rtp', 'rms'].forEach(function(tab) {
+clickupGoLiveEntries(tab).forEach(function(e) {
+ if (e.week !== wkLabel) return;
+ typeCounts.golive = (typeCounts.golive || 0) + 1;
+ if (e.status === 'done') totalDone++; else totalActive++;
+ var _smKey = tab + ':' + e.site;
+ if (!siteMap[_smKey]) siteMap[_smKey] = { site: e.site, pl: e.pl, cspoc: e.cspoc, tab: tab, entries: [] };
+ siteMap[_smKey].entries.push({ text: e.text + (e.npd ? ' · ' + e.npd : ''), type: 'golive', status: e.status, note: e.npd, date: e.date, tab: tab, owner: (e.g.assignees || []).join(', '), caseStatus: e.g.status || '' });
+});
+});
 // Dedup: if same change text exists as both active AND failed/done,
 // keep only the terminal state (failed/done) — discard the stale active duplicate
 Object.values(siteMap).forEach(function(s) {
@@ -4862,6 +4930,19 @@ typeCounts[type].total++;
 typeCounts[type][st] = (typeCounts[type][st] || 0) + 1;
 entries.push({ site: m.site, tab: m.tab, pl: m.tab.toUpperCase(), product: cr.product || '', ver: '', type: type,
  text: String(cr.activity || cr.subject || '').trim() || ('CR ' + (cr.crNumber || '')), status: st, newWeek: '' });
+});
+});
+// ClickUp Go-Live milestones due inside the selected weeks.
+sources.forEach(function(src) {
+clickupGoLiveEntries(src.tab).forEach(function(e) {
+if (wkRange.indexOf(e.week) === -1) return;
+stats.total++;
+stats[e.status] = (stats[e.status] || 0) + 1;
+if (!typeCounts.golive) typeCounts.golive = { total:0, done:0, active:0, delayed:0, cancelled:0, failed:0 };
+typeCounts.golive.total++;
+typeCounts.golive[e.status]++;
+entries.push({ site: e.site, tab: src.tab, pl: e.pl || src.tab.toUpperCase(), ver: e.ver, type: 'golive',
+ text: e.text + (e.npd ? ' (' + e.npd + ')' : ''), status: e.status, newWeek: '' });
 });
 });
 var statusOrder = { done:0, active:1, delayed:2, cancelled:3 };
@@ -5269,6 +5350,13 @@ function renderHeatmap() {
           if (day === 0 || day === 6) wkend[wk] = (wkend[wk] || 0) + 1;
         }
       });
+    });
+  });
+  (tab === 'all' ? ['rtp', 'rms'] : [tab]).forEach(function(t) {
+    clickupGoLiveEntries(t).forEach(function(e) {
+      if (!(e.week in counts)) return;
+      counts[e.week]++;
+      if (counts[e.week] > maxCount) maxCount = counts[e.week];
     });
   });
   var maxWkend = Math.max.apply(null, Object.keys(wkend).map(function(k){ return wkend[k]; }).concat([0]));
