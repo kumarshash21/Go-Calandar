@@ -544,7 +544,7 @@ border-bottom:.5px solid var(--border);
 display:none;position:fixed;z-index:9999;
 background:var(--surface);border:1.5px solid var(--border2);
 border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.20);
-width:520px;max-width:94vw;max-height:80vh;
+width:620px;max-width:94vw;max-height:80vh;
 font-family:var(--sans);overflow:hidden;
 flex-direction:column;
 }
@@ -574,6 +574,13 @@ cursor:pointer;transition:background .1s;
 .type-popup-week{font-size:11px;color:var(--accent);font-family:var(--mono);min-width:70px}
 .type-popup-detail{font-size:11px;color:var(--muted);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .type-popup-status{font-size:10px;font-weight:600;padding:2px 7px;border-radius:10px;white-space:nowrap}
+.type-popup-npd{font-size:11px;font-family:var(--mono);min-width:92px;max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.type-popup-npd a{color:var(--accent);text-decoration:underline;font-weight:600}
+.type-popup-npd a:hover{text-decoration:none}
+.type-popup-npd .none{color:var(--muted)}
+.type-popup-headrow{display:flex;align-items:center;gap:10px;padding:4px 18px 6px;font-size:9px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;border-bottom:1px solid var(--border);background:var(--surface);position:sticky;top:0;z-index:1}
+.type-popup-headrow .type-popup-site,.type-popup-headrow .type-popup-week,.type-popup-headrow .type-popup-npd{font-weight:700;font-size:9px;color:var(--muted)}
+.type-popup-headrow .type-popup-detail{font-weight:700;font-size:9px;color:var(--muted)}
 .type-popup-search{padding:8px 18px;flex-shrink:0;border-bottom:1px solid var(--border)}
 .type-popup-search input{width:100%;font-family:var(--sans);font-size:13px;padding:7px 10px;border-radius:var(--radius);border:1px solid var(--border2);background:var(--bg);color:var(--text);outline:none}
 .type-popup-search input:focus{border-color:var(--accent)}
@@ -2351,6 +2358,14 @@ var getAbsWk = function(wkStr) {
 var currentWeekAbs = getAbsWk(CURRENT_WEEK);
 var allEntries = [];
 var totalCount = 0, activeCount = 0, doneCount = 0, upcomingCount = 0;
+// NPD ticket per calendar site, for Go-Live entries that come from the calendar cells.
+var npdBySite = {};
+if (type === 'golive') {
+  (state.goLives || []).forEach(function(g) {
+    if (g.tabs.indexOf(state.currentTab) === -1 || !g.npd) return;
+    npdBySite[goLiveSiteKey(g, _glRowsForTab)] = g.npd;
+  });
+}
 
 rows.forEach(function(r) {
   Object.keys(r.cells).forEach(function(wk) {
@@ -2382,6 +2397,7 @@ rows.forEach(function(r) {
         note: ps.note || '',
         date: ps.date || '',
         dateStr: fmtDate(rng.mon) + ' – ' + fmtDate(rng.sun),
+        npd: npdBySite[String(r.site).toLowerCase().trim()] || null,
         isPast: wkAbs < currentWeekAbs,       // Fixed: 2027 weeks (53+) are greater than 2026 weeks
         isCurrent: wkAbs === currentWeekAbs,
       });
@@ -2430,6 +2446,7 @@ if (type === 'golive') {
     site: row ? row.site : g.site, week: wk, weekNum: wkAbs,
     text: 'Go-Live' + (g.phase ? ' ' + g.phase : '') + ' (ClickUp)',
     status: done ? 'done' : 'active', note: '', date: '',
+    npd: g.npd || null,
     dateStr: 'Due ' + fmtDate(new Date(g.dueDate)) + ' · ' + (g.projectCode || '') + ' ' + g.site,
     isPast: wkAbs < currentWeekAbs, isCurrent: wkAbs === currentWeekAbs
   });
@@ -2476,7 +2493,10 @@ delayed:   'background:#FED7AA;color:#92400E',
 cancelled: 'background:#FEE2E2;color:#991B1B'
 };
 var currentWeekNum = parseInt(CURRENT_WEEK.split(' ')[1]) || 13;
-var html2 = '';
+var showNpd = state.activeType === 'golive';
+var html2 = showNpd
+? '<div class="type-popup-headrow"><div class="type-popup-site">Site</div><div class="type-popup-week">Week</div><div class="type-popup-detail">Go-Live</div><div class="type-popup-npd">NPD Ticket</div><div class="type-popup-status" style="background:none;padding:0">Status</div></div>'
+: '';
 var lastSection = null;
 entries.forEach(function(e) {
 var section = e.isPast ? 'past' : (e.isCurrent ? 'current' : 'upcoming');
@@ -2493,11 +2513,17 @@ html2 += '<div class="type-popup-row" data-site="' + esc(e.site) + '" data-week=
 esc(e.text.length > 30 ? e.text.substring(0,28)+'…' : e.text) +
 (e.note ? ' <span style="color:var(--accent)">📝</span>' : '') +
 '</div>' +
+(showNpd ? '<div class="type-popup-npd">' + (e.npd && e.npd.key
+  ? (e.npd.url
+    ? '<a href="' + esc(e.npd.url) + '" target="_blank" rel="noopener" title="Open ' + esc(e.npd.key) + ' in Jira">' + esc(e.npd.key) + ' ↗</a>'
+    : '<span title="' + esc(e.npd.key) + '">' + esc(e.npd.key) + '</span>')
+  : '<span class="none">—</span>') + '</div>' : '') +
 '<div class="type-popup-status" style="' + sstyle + '">' + e.status + '</div>' +
 '</div>';
 });
 body.innerHTML = html2;
 body.onclick = function(ev) {
+if (ev.target.closest && ev.target.closest('a')) return; // let NPD ticket links open
 var row = ev.target.closest ? ev.target.closest('.type-popup-row') : null;
 if (!row) return;
 var s = row.getAttribute('data-site');
@@ -2510,7 +2536,7 @@ function filterTypePopup(q) {
 q = (q || '').toLowerCase();
 var filtered = q
 ? _typePopupAllRows.filter(function(e) {
-return e.site.toLowerCase().indexOf(q) !== -1 || e.text.toLowerCase().indexOf(q) !== -1;
+return e.site.toLowerCase().indexOf(q) !== -1 || e.text.toLowerCase().indexOf(q) !== -1 || (e.npd && e.npd.key && e.npd.key.toLowerCase().indexOf(q) !== -1);
 })
 : _typePopupAllRows;
 renderTypePopupRows(filtered, null);
